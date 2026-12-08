@@ -166,6 +166,30 @@ SYSCTL_DECL(_dev_drm);
 	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
 	LINUXKPI_PARAM_DESC(name)))
 
+/*
+ * charp parameters (char *), read-only whatever perm says: the handler
+ * reports the string the pointer designates at read time (NULL as "").
+ * Setting them (loader tunable or sysctl) is not supported.
+ */
+static inline int
+lkpi_param_charp_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	const char *str = *(char **)arg1;
+
+	return (sysctl_handle_string(oidp,
+	    __DECONST(char *, str != NULL ? str : ""), 0, req));
+}
+
+#define	LINUXKPI_PARAM_charp(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_PROC(LINUXKPI_PARAM_PARENT, OID_AUTO,\
+	LINUXKPI_PARAM_NAME(name), CTLTYPE_STRING | CTLFLAG_RD |	\
+	CTLFLAG_MPSAFE, &(var), 0, lkpi_param_charp_sysctl, "A",	\
+	LINUXKPI_PARAM_DESC(name)));					\
+	LINUXKPI_PARAM_PASS(SYSCTL_PROC(DRM_PARAM_NAME, OID_AUTO,	\
+	name, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, &(var), 0,	\
+	lkpi_param_charp_sysctl, "A", LINUXKPI_PARAM_DESC(name)))
+
 #define	module_param_string(name, str, len, perm)			\
 	extern const char LINUXKPI_PARAM_DESC(name)[];			\
 	LINUXKPI_PARAM_PASS(SYSCTL_STRING(LINUXKPI_PARAM_PARENT, OID_AUTO,\
