@@ -44,8 +44,12 @@ __FBSDID("$FreeBSD$");
 #include <sys/unistd.h>
 #include <sys/capsicum.h>
 
+#include <sys/mman.h>
+
 #include <vm/vm.h>
 #include <vm/pmap.h>
+#include <vm/vm_extern.h>
+#include <vm/vm_object.h>
 
 #if __FreeBSD_version < 1403503 || \
     (__FreeBSD_version >= 1500000 && __FreeBSD_version < 1500047)
@@ -158,29 +162,68 @@ dma_buf_fill_kinfo(struct file *fp, struct kinfo_file *kif,
 }
 
 static int
+dma_buf_mmap_cb(void *arg, struct vm_area_struct *vma)
+{
+	struct dma_buf *db = arg;
+
+	return (db->ops->mmap(db, vma));
+}
+
+/*
+ * mmap(2) of a dma-buf: Linux dma_buf_mmap_internal(). The exporter's mmap
+ * method sets up a VM area for the whole buffer (drm_gem_prime_mmap(): the
+ * buffer object's own device pager VM object, shared with the mappings of
+ * the DRM file); the requested range is mapped from offset foff of that VM
+ * object via lkpi_mmap_object() and vm_mmap_object().
+ */
+static int
 dma_buf_mmap_fileops(struct file *fp, vm_map_t map, vm_offset_t *addr,
 	     vm_size_t size, vm_prot_t prot, vm_prot_t cap_maxprot,
 	     int flags, vm_ooffset_t foff, struct thread *td)
 {
 	struct dma_buf *db;
+	vm_object_t object;
+	vm_ooffset_t objoff;
+	vm_prot_t maxprot;
+	int error;
 
 	if (!fp_is_db(fp))
 		return (EINVAL);
 
 	db = fp->f_data;
-	if (foff + size > db->size)
+	/* check if buffer supports mmap */
+	if (db->ops->mmap == NULL)
+		return (EINVAL);
+	/* check for overflowing the buffer's size */
+	if (foff > db->size || size > db->size - foff)
 		return (EINVAL);
 
-	/*
-	 * Mapping the buffer needs the VM object that LinuxKPI builds from
-	 * what the exporter's mmap op sets up in a vm_area_struct, and it does
-	 * that for a struct linux_file only.  Calling the op here with a
-	 * made up vm_area_struct crashes some exporters (i915) and maps
-	 * nothing for the others (amdgpu), so refuse until the dma-buf file
-	 * goes through LinuxKPI.  This is what Linux answers for a buffer
-	 * that cannot be mapped.
-	 */
-	return (ENODEV);
+	/* As linux_file_mmap(): no private mappings of a device memory. */
+	if ((flags & (MAP_PRIVATE | MAP_COPY)) != 0)
+		return (EINVAL);
+	maxprot = VM_PROT_EXECUTE;
+	if ((fp->f_flag & FREAD) != 0)
+		maxprot |= VM_PROT_READ;
+	else if ((prot & VM_PROT_READ) != 0)
+		return (EACCES);
+	if ((fp->f_flag & FWRITE) != 0)
+		maxprot |= VM_PROT_WRITE;
+	else if ((prot & VM_PROT_WRITE) != 0)
+		return (EACCES);
+	maxprot &= cap_maxprot;
+	if ((prot & ~maxprot) != 0)
+		return (EACCES);
+
+	objoff = 0;
+	error = lkpi_mmap_object(dma_buf_mmap_cb, db, &objoff, db->size,
+	    &object, (int)prot, true, td);
+	if (error != 0)
+		return (error);
+	error = vm_mmap_object(map, addr, size, prot, maxprot, flags, object,
+	    foff + objoff, FALSE, td);
+	if (error != 0)
+		vm_object_deallocate(object);
+	return (error);
 }
 
 static int
