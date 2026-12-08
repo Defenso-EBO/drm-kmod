@@ -7,6 +7,9 @@
 #include "regs/xe_irq_regs.h"
 
 #include <linux/fb.h>
+#ifdef __FreeBSD__
+#include <linux/acpi.h>	/* acpi_target_system_state(), ACPI_STATE_S3 */
+#endif
 
 #include <drm/drm_drv.h>
 #include <drm/drm_managed.h>
@@ -228,7 +231,9 @@ void xe_display_register(struct xe_device *xe)
 
 	intel_display_driver_register(display);
 	intel_power_domains_enable(display);
+#ifdef __linux__	/* as i915_driver.c in drm-kmod: no ACPI DSM handler */
 	intel_register_dsm_handler();
+#endif
 }
 
 void xe_display_unregister(struct xe_device *xe)
@@ -238,7 +243,9 @@ void xe_display_unregister(struct xe_device *xe)
 	if (!xe->info.probe_display)
 		return;
 
+#ifdef __linux__
 	intel_unregister_dsm_handler();
+#endif
 	intel_power_domains_disable(display);
 	intel_display_driver_unregister(display);
 }

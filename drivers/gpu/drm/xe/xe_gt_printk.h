@@ -49,15 +49,29 @@
 static inline void __xe_gt_printfn_err(struct drm_printer *p, struct va_format *vaf)
 {
 	struct xe_gt *gt = p->arg;
+#ifdef __FreeBSD__
+	char msg[DRM_FREEBSD_VAF_LINE];	/* %pV: see drm_print.c */
+
+	drm_freebsd_vaf_snprintf(msg, sizeof(msg), vaf);
+	xe_gt_err(gt, "%s", msg);
+#else
 
 	xe_gt_err(gt, "%pV", vaf);
+#endif
 }
 
 static inline void __xe_gt_printfn_info(struct drm_printer *p, struct va_format *vaf)
 {
 	struct xe_gt *gt = p->arg;
+#ifdef __FreeBSD__
+	char msg[DRM_FREEBSD_VAF_LINE];	/* %pV: see drm_print.c */
+
+	drm_freebsd_vaf_snprintf(msg, sizeof(msg), vaf);
+	xe_gt_info(gt, "%s", msg);
+#else
 
 	xe_gt_info(gt, "%pV", vaf);
+#endif
 }
 
 static inline void __xe_gt_printfn_dbg(struct drm_printer *p, struct va_format *vaf)
@@ -72,7 +86,21 @@ static inline void __xe_gt_printfn_dbg(struct drm_printer *p, struct va_format *
 	dbg = drm_dbg_printer(&gt_to_xe(gt)->drm, DRM_UT_DRIVER, NULL);
 	dbg.origin = p->origin;
 
+#ifdef __FreeBSD__
+	{
+		/*
+		 * %pV: see drm_print.c. Here it would be in the format of
+		 * drm_printf() itself, which printf(9) prints as a pointer
+		 * followed by 'V' ("[drm] GT0: 0xfffffe0144a2f860V").
+		 */
+		char msg[DRM_FREEBSD_VAF_LINE];
+
+		drm_freebsd_vaf_snprintf(msg, sizeof(msg), vaf);
+		drm_printf(&dbg, "GT%u: %s", gt->info.id, msg);
+	}
+#else
 	drm_printf(&dbg, "GT%u: %pV", gt->info.id, vaf);
+#endif
 }
 
 /**

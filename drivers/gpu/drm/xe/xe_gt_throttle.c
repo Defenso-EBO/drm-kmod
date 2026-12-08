@@ -33,7 +33,7 @@
 static struct xe_gt *
 dev_to_gt(struct device *dev)
 {
-	return kobj_to_gt(dev->kobj.parent);
+	return kobj_to_gt(xe_sysfs_dev_kobj(dev)->parent);
 }
 
 u32 xe_gt_throttle_get_limit_reasons(struct xe_gt *gt)

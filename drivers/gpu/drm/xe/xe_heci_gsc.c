@@ -19,6 +19,12 @@
 #define PVC_GSC_HECI2_BASE			0x285000
 #define DG2_GSC_HECI2_BASE			0x374000
 
+#ifndef __FreeBSD__
+/*
+ * STUB-XE-FREEBSD: no auxiliary bus, irq_chip nor MEI driver in FreeBSD
+ * (GSC/MEI, step 9). Only DG1, DG2 and PVC have a HECI GSC (has_heci_gscfi,
+ * has_heci_cscfi): nothing to do on Lunar Lake.
+ */
 static void heci_gsc_irq_mask(struct irq_data *d)
 {
 	/* generic irq handling */
@@ -88,8 +94,13 @@ static void heci_gsc_release_dev(struct device *dev)
 	kfree(adev);
 }
 
+#endif /* !__FreeBSD__ */
+
 void xe_heci_gsc_fini(struct xe_device *xe)
 {
+#ifdef __FreeBSD__
+	/* STUB-XE-FREEBSD: no HECI GSC, see above */
+#else
 	struct xe_heci_gsc *heci_gsc = &xe->heci_gsc;
 
 	if (!xe->info.has_heci_gscfi && !xe->info.has_heci_cscfi)
@@ -106,8 +117,10 @@ void xe_heci_gsc_fini(struct xe_device *xe)
 	if (heci_gsc->irq >= 0)
 		irq_free_desc(heci_gsc->irq);
 	heci_gsc->irq = -1;
+#endif
 }
 
+#ifndef __FreeBSD__
 static int heci_gsc_irq_setup(struct xe_device *xe)
 {
 	struct xe_heci_gsc *heci_gsc = &xe->heci_gsc;
@@ -171,8 +184,13 @@ static int heci_gsc_add_device(struct xe_device *xe, const struct heci_gsc_def *
 	return ret;
 }
 
+#endif /* !__FreeBSD__ */
+
 void xe_heci_gsc_init(struct xe_device *xe)
 {
+#ifdef __FreeBSD__
+	/* STUB-XE-FREEBSD: no HECI GSC, see above */
+#else
 	struct xe_heci_gsc *heci_gsc = &xe->heci_gsc;
 	const struct heci_gsc_def *def;
 	int ret;
@@ -213,10 +231,14 @@ void xe_heci_gsc_init(struct xe_device *xe)
 	return;
 fail:
 	xe_heci_gsc_fini(xe);
+#endif
 }
 
 void xe_heci_gsc_irq_handler(struct xe_device *xe, u32 iir)
 {
+#ifdef __FreeBSD__
+	/* STUB-XE-FREEBSD: no HECI GSC, see above */
+#else
 	int ret;
 
 	if ((iir & GSC_IRQ_INTF(1)) == 0)
@@ -233,10 +255,14 @@ void xe_heci_gsc_irq_handler(struct xe_device *xe, u32 iir)
 	ret = generic_handle_irq(xe->heci_gsc.irq);
 	if (ret)
 		drm_err_ratelimited(&xe->drm, "error handling GSC irq: %d\n", ret);
+#endif
 }
 
 void xe_heci_csc_irq_handler(struct xe_device *xe, u32 iir)
 {
+#ifdef __FreeBSD__
+	/* STUB-XE-FREEBSD: no HECI GSC, see above */
+#else
 	int ret;
 
 	if ((iir & CSC_IRQ_INTF(1)) == 0)
@@ -253,4 +279,5 @@ void xe_heci_csc_irq_handler(struct xe_device *xe, u32 iir)
 	ret = generic_handle_irq(xe->heci_gsc.irq);
 	if (ret)
 		drm_err_ratelimited(&xe->drm, "error handling GSC irq: %d\n", ret);
+#endif
 }

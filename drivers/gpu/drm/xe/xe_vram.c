@@ -23,6 +23,7 @@
 
 #define BAR_SIZE_SHIFT 20
 
+#ifndef __FreeBSD__	/* STUB-XE-FREEBSD: no BAR resizing (discrete GPUs) */
 static void
 _resize_bar(struct xe_device *xe, int resno, resource_size_t size)
 {
@@ -42,6 +43,7 @@ _resize_bar(struct xe_device *xe, int resno, resource_size_t size)
 
 	drm_info(&xe->drm, "BAR%d resized to %dM\n", resno, 1 << bar_size);
 }
+#endif
 
 /*
  * if force_vram_bar_size is set, attempt to set to the requested size
@@ -49,6 +51,14 @@ _resize_bar(struct xe_device *xe, int resno, resource_size_t size)
  */
 static void resize_vram_bar(struct xe_device *xe)
 {
+#ifdef __FreeBSD__
+	/*
+	 * STUB-XE-FREEBSD: linuxkpi cannot resize a BAR nor reassign the bus
+	 * resources (pci_resize_resource, pci_assign_unassigned_bus_resources).
+	 * Only discrete GPUs with VRAM get here; the BAR keeps its size.
+	 */
+	drm_info(&xe->drm, "VRAM BAR resizing not supported on FreeBSD\n");
+#else
 	u64 force_vram_bar_size = xe_modparam.force_vram_bar_size;
 	struct pci_dev *pdev = to_pci_dev(xe->drm.dev);
 	struct pci_bus *root = pdev->bus;
@@ -117,6 +127,7 @@ static void resize_vram_bar(struct xe_device *xe)
 
 	pci_assign_unassigned_bus_resources(pdev->bus);
 	pci_write_config_dword(pdev, PCI_COMMAND, pci_cmd);
+#endif /* !__FreeBSD__ */
 }
 
 static bool resource_is_valid(struct pci_dev *pdev, int bar)

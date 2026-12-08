@@ -63,6 +63,28 @@ static size_t calc_hw_engine_info_size(struct xe_device *xe)
 }
 
 typedef u64 (*__ktime_func_t)(void);
+
+#ifdef __FreeBSD__
+/*
+ * FreeBSD: clockid is a FreeBSD clock id (sys/_clock_id.h), from user space;
+ * the CPU timestamp must be read as user space reads that clock, or it cannot
+ * correlate it. clock_gettime(3) reads it from the shared page
+ * (libsys/__vdso_gettimeofday.c): CLOCK_MONOTONIC_FAST and CLOCK_UPTIME_FAST
+ * at the last tick (getnanouptime()), the CLOCK_REALTIME* clocks, including
+ * CLOCK_REALTIME_FAST, precisely (nanotime()). Mesa passes CLOCK_MONOTONIC_FAST for
+ * VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR (anv_private.h: "The "RAW" clocks
+ * on Linux are called "FAST" on FreeBSD"); the query failed with EINVAL
+ * (VK-GL-CTS timestamp.calibrated.calibration_test: VK_ERROR_DEVICE_LOST).
+ */
+static u64 xe_freebsd_getnanouptime_ns(void)
+{
+	struct timespec ts;
+
+	getnanouptime(&ts);
+	return timespec_to_ns(&ts);
+}
+#endif
+
 static __ktime_func_t __clock_id_to_func(clockid_t clk_id)
 {
 	/*
@@ -71,13 +93,30 @@ static __ktime_func_t __clock_id_to_func(clockid_t clk_id)
 	 */
 	switch (clk_id) {
 	case CLOCK_MONOTONIC:
+#ifdef __FreeBSD__	/* nanouptime(), as ktime_get_ns() */
+	case CLOCK_MONOTONIC_PRECISE:
+	case CLOCK_UPTIME:
+	case CLOCK_UPTIME_PRECISE:
+#endif
 		return &ktime_get_ns;
+#ifdef CLOCK_MONOTONIC_RAW	/* FreeBSD: no such clock id */
 	case CLOCK_MONOTONIC_RAW:
 		return &ktime_get_raw_ns;
+#endif
+#ifdef __FreeBSD__
+	case CLOCK_MONOTONIC_FAST:
+	case CLOCK_UPTIME_FAST:
+		return &xe_freebsd_getnanouptime_ns;
+	case CLOCK_REALTIME_PRECISE:	/* nanotime(), as ktime_get_real_ns() */
+	case CLOCK_REALTIME_FAST:	/* precise in the shared page, see above */
+		return &ktime_get_real_ns;
+#endif
 	case CLOCK_REALTIME:
 		return &ktime_get_real_ns;
+#ifndef __FreeBSD__	/* FreeBSD: CLOCK_BOOTTIME is CLOCK_MONOTONIC */
 	case CLOCK_BOOTTIME:
 		return &ktime_get_boottime_ns;
+#endif
 	case CLOCK_TAI:
 		return &ktime_get_clocktai_ns;
 	default:

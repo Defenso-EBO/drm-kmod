@@ -92,7 +92,7 @@ static ssize_t
 num_cslices_show(struct device *kdev,
 		 struct device_attribute *attr, char *buf)
 {
-	struct xe_gt *gt = kobj_to_gt(&kdev->kobj);
+	struct xe_gt *gt = kobj_to_gt(xe_sysfs_dev_kobj(kdev));
 
 	return sysfs_emit(buf, "%u\n", hweight32(CCS_MASK(gt)));
 }
@@ -103,7 +103,7 @@ static ssize_t
 ccs_mode_show(struct device *kdev,
 	      struct device_attribute *attr, char *buf)
 {
-	struct xe_gt *gt = kobj_to_gt(&kdev->kobj);
+	struct xe_gt *gt = kobj_to_gt(xe_sysfs_dev_kobj(kdev));
 
 	return sysfs_emit(buf, "%u\n", gt->ccs_mode);
 }
@@ -112,7 +112,7 @@ static ssize_t
 ccs_mode_store(struct device *kdev, struct device_attribute *attr,
 	       const char *buff, size_t count)
 {
-	struct xe_gt *gt = kobj_to_gt(&kdev->kobj);
+	struct xe_gt *gt = kobj_to_gt(xe_sysfs_dev_kobj(kdev));
 	struct xe_device *xe = gt_to_xe(gt);
 	u32 num_engines, num_slices;
 	int ret;

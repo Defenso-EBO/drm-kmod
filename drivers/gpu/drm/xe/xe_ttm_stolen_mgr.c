@@ -191,7 +191,9 @@ static u32 detect_bar2_integrated(struct xe_device *xe, struct xe_ttm_stolen_mgr
 	return stolen_size;
 }
 
+#ifndef __FreeBSD__
 extern struct resource intel_graphics_stolen_res;
+#endif
 
 static u64 detect_stolen(struct xe_device *xe, struct xe_ttm_stolen_mgr *mgr)
 {
@@ -200,8 +202,18 @@ static u64 detect_stolen(struct xe_device *xe, struct xe_ttm_stolen_mgr *mgr)
 	mgr->io_base = pci_resource_start(to_pci_dev(xe->drm.dev), 2);
 
 	/* Stolen memory is x86 only */
+#ifdef __FreeBSD__
+	/*
+	 * intel_graphics_stolen_base and _size (sys/dev/pci/pcivar.h) are set
+	 * at boot by the x86 PCI quirks, as for i915 (i915_module.c). Only
+	 * platforms before graphics version 12.70 get here, not Lunar Lake.
+	 */
+	mgr->stolen_base = intel_graphics_stolen_base;
+	return intel_graphics_stolen_size;
+#else
 	mgr->stolen_base = intel_graphics_stolen_res.start;
 	return resource_size(&intel_graphics_stolen_res);
+#endif
 #else
 	return 0;
 #endif

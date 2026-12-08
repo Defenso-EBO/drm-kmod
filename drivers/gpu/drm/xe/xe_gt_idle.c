@@ -29,7 +29,7 @@
 
 static struct xe_gt_idle *dev_to_gtidle(struct device *dev)
 {
-	struct kobject *kobj = &dev->kobj;
+	struct kobject *kobj = xe_sysfs_dev_kobj(dev);
 
 	return &kobj_to_gt(kobj->parent)->gtidle;
 }

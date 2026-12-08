@@ -27,7 +27,7 @@
 
 static struct xe_tile *dev_to_tile(struct device *dev)
 {
-	return kobj_to_tile(dev->kobj.parent);
+	return kobj_to_tile(xe_sysfs_dev_kobj(dev)->parent);
 }
 
 static ssize_t max_freq_show(struct device *dev, struct device_attribute *attr,

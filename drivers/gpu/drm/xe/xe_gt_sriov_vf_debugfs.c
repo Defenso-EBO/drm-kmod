@@ -66,7 +66,12 @@ void xe_gt_sriov_vf_debugfs_register(struct xe_gt *gt, struct dentry *root)
 	vfdentry = debugfs_create_dir("vf", root);
 	if (IS_ERR(vfdentry))
 		return;
+#ifdef __FreeBSD__	/* no d_inode in lindebugfs: xe_gt_debugfs_create_files() */
+	xe_gt_debugfs_create_files(gt, vf_info, ARRAY_SIZE(vf_info), vfdentry,
+				   minor);
+#else
 	vfdentry->d_inode->i_private = gt;
 
 	drm_debugfs_create_files(vf_info, ARRAY_SIZE(vf_info), vfdentry, minor);
+#endif
 }

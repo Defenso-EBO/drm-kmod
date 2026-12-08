@@ -114,4 +114,9 @@ struct i915_sched_attr {
 
 #define irq_lock irq.lock
 
+#ifdef __FreeBSD__
+/* Parent of the parameters of the display code (DRM_SYSCTL_PARAM_PREFIX). */
+SYSCTL_DECL(_hw_xe);
+#endif
+
 #endif

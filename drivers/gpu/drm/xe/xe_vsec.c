@@ -2,9 +2,11 @@
 /* Copyright © 2024 Intel Corporation */
 #include <linux/bitfield.h>
 #include <linux/bits.h>
-#include <linux/cleanup.h>
 #include <linux/errno.h>
+#ifndef __FreeBSD__
+#include <linux/cleanup.h>
 #include <linux/intel_vsec.h>
+#endif
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/pci.h>
@@ -22,6 +24,17 @@
 
 /* PMT GUID value for BMG devices.  NOTE: this is NOT a PCI id */
 #define BMG_DEVICE_ID 0xE2F8
+
+#ifdef __FreeBSD__
+/*
+ * STUB-XE-FREEBSD: no intel_vsec / PMT subsystem on FreeBSD.
+ * Only Battlemage (XE_BATTLEMAGE) uses VSEC telemetry: nothing to do on
+ * Lunar Lake.
+ */
+void xe_vsec_init(struct xe_device *xe)
+{
+}
+#else /* !__FreeBSD__ */
 
 static struct intel_vsec_header bmg_telemetry = {
 	.length = 0x10,
@@ -231,3 +244,4 @@ void xe_vsec_init(struct xe_device *xe)
 	intel_vsec_register(pdev, info);
 }
 MODULE_IMPORT_NS("INTEL_VSEC");
+#endif /* !__FreeBSD__ */

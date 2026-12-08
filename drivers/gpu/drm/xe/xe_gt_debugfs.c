@@ -71,13 +71,65 @@
  *
  * Return: 0 on success or a negative error code on failure.
  */
+#ifdef __FreeBSD__
+/*
+ * linuxkpi's struct dentry has no d_parent and lindebugfs leaves d_inode
+ * NULL, and linuxkpi structures must not grow fields: the GT of a gtN/ file
+ * cannot be found from its directory as on Linux. Each file gets instead,
+ * as its data, the GT together with the print function that Linux keeps
+ * there (xe_gt_debugfs_create_files()).
+ */
+struct xe_gt_debugfs_node {
+	struct xe_gt *gt;
+	int (*print)(struct xe_gt *gt, struct drm_printer *p);
+};
+
+/**
+ * xe_gt_debugfs_create_files - drm_debugfs_create_files() for a GT directory
+ * @gt: the &xe_gt the files print
+ * @files: entries whose @data is a print function, as for
+ *         xe_gt_debugfs_simple_show()
+ * @count: number of entries
+ * @root: the gtN/ directory (or one of its subdirectories)
+ * @minor: the DRM minor
+ */
+void xe_gt_debugfs_create_files(struct xe_gt *gt,
+				const struct drm_info_list *files, int count,
+				struct dentry *root, struct drm_minor *minor)
+{
+	struct xe_device *xe = gt_to_xe(gt);
+	struct xe_gt_debugfs_node *nodes;
+	struct drm_info_list *local;
+	int i;
+
+	local = drmm_kcalloc(&xe->drm, count, sizeof(*local), GFP_KERNEL);
+	nodes = drmm_kcalloc(&xe->drm, count, sizeof(*nodes), GFP_KERNEL);
+	if (!local || !nodes)
+		return;
+
+	for (i = 0; i < count; i++) {
+		local[i] = files[i];
+		nodes[i].gt = gt;
+		nodes[i].print = files[i].data;
+		local[i].data = &nodes[i];
+	}
+	drm_debugfs_create_files(local, count, root, minor);
+}
+#endif
+
 int xe_gt_debugfs_simple_show(struct seq_file *m, void *data)
 {
 	struct drm_printer p = drm_seq_file_printer(m);
 	struct drm_info_node *node = m->private;
+#ifdef __FreeBSD__
+	struct xe_gt_debugfs_node *gnode = node->info_ent->data;
+	struct xe_gt *gt = gnode->gt;
+	int (*print)(struct xe_gt *, struct drm_printer *) = gnode->print;
+#else
 	struct dentry *parent = node->dent->d_parent;
 	struct xe_gt *gt = parent->d_inode->i_private;
 	int (*print)(struct xe_gt *, struct drm_printer *) = node->info_ent->data;
+#endif
 
 	if (WARN_ON(!print))
 		return -EINVAL;
@@ -332,11 +384,16 @@ void xe_gt_debugfs_register(struct xe_gt *gt)
 	 * so other GT specific attributes under that directory may refer to
 	 * it by looking at its parent node private data.
 	 */
+#ifdef __FreeBSD__	/* see xe_gt_debugfs_create_files() */
+	xe_gt_debugfs_create_files(gt, debugfs_list, ARRAY_SIZE(debugfs_list),
+				   root, minor);
+#else
 	root->d_inode->i_private = gt;
 
 	drm_debugfs_create_files(debugfs_list,
 				 ARRAY_SIZE(debugfs_list),
 				 root, minor);
+#endif
 
 	xe_uc_debugfs_register(&gt->uc, root);
 

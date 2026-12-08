@@ -47,13 +47,13 @@
 static struct xe_guc_pc *
 dev_to_pc(struct device *dev)
 {
-	return &kobj_to_gt(dev->kobj.parent)->uc.guc.pc;
+	return &kobj_to_gt(xe_sysfs_dev_kobj(dev)->parent)->uc.guc.pc;
 }
 
 static struct xe_device *
 dev_to_xe(struct device *dev)
 {
-	return gt_to_xe(kobj_to_gt(dev->kobj.parent));
+	return gt_to_xe(kobj_to_gt(xe_sysfs_dev_kobj(dev)->parent));
 }
 
 static ssize_t act_freq_show(struct device *dev,

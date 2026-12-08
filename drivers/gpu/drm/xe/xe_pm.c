@@ -615,7 +615,14 @@ bool xe_pm_runtime_get_if_in_use(struct xe_device *xe)
  */
 static bool xe_pm_suspending_or_resuming(struct xe_device *xe)
 {
-#ifdef CONFIG_PM
+#if defined(CONFIG_PM) && defined(__FreeBSD__)
+	/* linuxkpi keeps the runtime PM status outside struct device. */
+	enum rpm_status status = lkpi_pm_runtime_status(xe->drm.dev);
+
+	return status == RPM_SUSPENDING ||
+		status == RPM_RESUMING ||
+		pm_suspend_target_state != PM_SUSPEND_ON;
+#elif defined(CONFIG_PM)
 	struct device *dev = xe->drm.dev;
 
 	return dev->power.runtime_status == RPM_SUSPENDING ||
@@ -673,6 +680,12 @@ bool xe_pm_runtime_resume_and_get(struct xe_device *xe)
  */
 void xe_pm_assert_unbounded_bridge(struct xe_device *xe)
 {
+#ifdef __FreeBSD__
+	/*
+	 * STUB-XE-FREEBSD: struct pci_dev has no driver field in linuxkpi; on
+	 * FreeBSD the parent bridge always has its pcib driver (step 8).
+	 */
+#else
 	struct pci_dev *pdev = to_pci_dev(xe->drm.dev);
 	struct pci_dev *bridge = pci_upstream_bridge(pdev);
 
@@ -683,6 +696,7 @@ void xe_pm_assert_unbounded_bridge(struct xe_device *xe)
 		drm_warn(&xe->drm, "unbounded parent pci bridge, device won't support any PM support.\n");
 		device_set_pm_not_required(&pdev->dev);
 	}
+#endif
 }
 
 /**

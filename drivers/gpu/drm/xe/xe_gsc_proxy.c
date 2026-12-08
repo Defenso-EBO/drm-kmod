@@ -362,6 +362,12 @@ void xe_gsc_proxy_irq_handler(struct xe_gsc *gsc, u32 iir)
 	queue_work(gsc->wq, &gsc->work);
 }
 
+#ifndef __FreeBSD__
+/*
+ * STUB-XE-FREEBSD: no component framework nor MEI GSC proxy driver in
+ * FreeBSD (GSC/MEI, step 9). As in Linux without CONFIG_INTEL_MEI_GSC_PROXY,
+ * xe_gsc_proxy_init() returns -ENODEV, which xe_gsc_init() tolerates.
+ */
 static int xe_gsc_proxy_component_bind(struct device *xe_kdev,
 				       struct device *mei_kdev, void *data)
 {
@@ -395,6 +401,7 @@ static const struct component_ops xe_gsc_proxy_component_ops = {
 	.bind   = xe_gsc_proxy_component_bind,
 	.unbind = xe_gsc_proxy_component_unbind,
 };
+#endif /* !__FreeBSD__ */
 
 static int proxy_channel_alloc(struct xe_gsc *gsc)
 {
@@ -453,12 +460,17 @@ int xe_gsc_proxy_init(struct xe_gsc *gsc)
 	if (err)
 		return err;
 
+#ifdef __FreeBSD__	/* STUB-XE-FREEBSD: unreachable, see above */
+	(void)xe;
+	return -ENODEV;
+#else
 	err = component_add_typed(xe->drm.dev, &xe_gsc_proxy_component_ops,
 				  I915_COMPONENT_GSC_PROXY);
 	if (err < 0) {
 		xe_gt_err(gt, "Failed to add GSC_PROXY component (%pe)\n", ERR_PTR(err));
 		return err;
 	}
+#endif
 
 	gsc->proxy.component_added = true;
 
@@ -494,7 +506,9 @@ void xe_gsc_proxy_remove(struct xe_gsc *gsc)
 
 	xe_gsc_wait_for_worker_completion(gsc);
 
+#ifndef __FreeBSD__	/* STUB-XE-FREEBSD: never added on FreeBSD */
 	component_del(xe->drm.dev, &xe_gsc_proxy_component_ops);
+#endif
 	gsc->proxy.component_added = false;
 }
 

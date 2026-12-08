@@ -17,6 +17,12 @@
 #include "xe_observation.h"
 #include "xe_sched_job.h"
 
+#ifdef __FreeBSD__
+/* Parent of the module parameters (hw.xe.*), as hw.i915kms for i915. */
+SYSCTL_NODE(_hw, OID_AUTO, xe, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    DRIVER_DESC " parameters");
+#endif
+
 struct xe_modparam xe_modparam = {
 	.probe_display = true,
 	.guc_log_level = 3,
@@ -151,10 +157,25 @@ static void __exit xe_exit(void)
 		xe_call_exit_func(i);
 }
 
+#ifdef __linux__
 module_init(xe_init);
 module_exit(xe_exit);
+#endif
 
 MODULE_AUTHOR("Intel Corporation");
 
 MODULE_DESCRIPTION(DRIVER_DESC);
 MODULE_LICENSE("GPL and additional rights");
+
+#ifdef __FreeBSD__
+LKPI_DRIVER_MODULE(xe, xe_init, xe_exit);
+MODULE_DEPEND(xe, drmn, 2, 2, 2);
+MODULE_DEPEND(xe, ttm, 1, 1, 1);
+MODULE_DEPEND(xe, linuxkpi, 1, 1, 1);
+MODULE_DEPEND(xe, linuxkpi_video, 1, 1, 1);
+MODULE_DEPEND(xe, dmabuf, 1, 1, 1);
+MODULE_DEPEND(xe, firmware, 1, 1, 1);
+#ifdef CONFIG_DEBUG_FS
+MODULE_DEPEND(xe, lindebugfs, 1, 1, 1);
+#endif
+#endif
