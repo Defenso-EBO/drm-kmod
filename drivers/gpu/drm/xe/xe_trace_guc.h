@@ -1,4 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+
+#ifdef __FreeBSD__
+/*
+ * FreeBSD: no ftrace. Same trace_*() functions with empty bodies, generated
+ * from this header by outils/trace_freebsd.py.
+ */
+#include "xe_trace_guc_freebsd.h"
+#else /* !__FreeBSD__ */
 /*
  * Copyright © 2024 Intel Corporation
  */
@@ -108,3 +116,4 @@ DEFINE_EVENT_PRINT(xe_guc_ctb, xe_guc_ctb_g2h,
 #define TRACE_INCLUDE_PATH ../../drivers/gpu/drm/xe
 #define TRACE_INCLUDE_FILE xe_trace_guc
 #include <trace/define_trace.h>
+#endif /* !__FreeBSD__ */
