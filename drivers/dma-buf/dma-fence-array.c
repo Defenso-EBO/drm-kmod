@@ -31,6 +31,28 @@
 
 MALLOC_DECLARE(M_DMABUF);
 
+/*
+ * As Linux: until the array signals, base.error holds PENDING_ERROR; the first
+ * error reported by a fence of the array replaces it, and it is cleared to 0
+ * when the array signals without error. dma_fence_get_status() of an array
+ * whose fence failed thus reports that error, not success.
+ */
+#define	PENDING_ERROR	1
+
+static void
+dma_fence_array_set_pending_error(struct dma_fence_array *array, int error)
+{
+	/* Keep the first error only, and only before the array signals. */
+	if (error != 0)
+		cmpxchg(&array->base.error, PENDING_ERROR, error);
+}
+
+static void
+dma_fence_array_clear_pending_error(struct dma_fence_array *array)
+{
+	cmpxchg(&array->base.error, PENDING_ERROR, 0);
+}
+
 static const char *
 dma_fence_array_get_driver_name(struct dma_fence *fence)
 {
@@ -52,6 +74,7 @@ irq_dma_fence_array_work(struct irq_work *work)
 
 	array = container_of(work, typeof(*array), work);
 
+	dma_fence_array_clear_pending_error(array);
 	dma_fence_signal(&array->base);
 	dma_fence_put(&array->base);
 }
@@ -62,6 +85,7 @@ dma_fence_array_cb_func(struct dma_fence *f, struct dma_fence_cb *cb)
 	struct dma_fence_array_cb *array_cb;
 
 	array_cb = container_of(cb, struct dma_fence_array_cb, cb);
+	dma_fence_array_set_pending_error(array_cb->array, f->error);
 	if (atomic_dec_and_test(&array_cb->array->num_pending))
 		irq_work_queue(&array_cb->array->work);
 	else
@@ -76,18 +100,23 @@ dma_fence_array_enable_signaling(struct dma_fence *fence)
 	int i;
 
 	array = to_dma_fence_array(fence);
-	cb = array->callbacks;
 	if (array == NULL)
 		return (false);
+	cb = array->callbacks;
 
 	for (i = 0; i < array->num_fences; i++) {
 		cb[i].array = array;
 		dma_fence_get(&array->base);
 		if (dma_fence_add_callback(array->fences[i], &cb[i].cb,
 		    dma_fence_array_cb_func)) {
+			/* Already signaled: account for it now. */
+			dma_fence_array_set_pending_error(array,
+			    array->fences[i]->error);
 			dma_fence_put(&array->base);
-			if (atomic_dec_and_test(&array->num_pending))
+			if (atomic_dec_and_test(&array->num_pending)) {
+				dma_fence_array_clear_pending_error(array);
 				return (false);
+			}
 		}
 	}
 
@@ -107,15 +136,21 @@ dma_fence_array_signaled(struct dma_fence *fence)
 
 	num_pending = atomic_read_acquire(&array->num_pending);
 
-	if (test_bit(DMA_FENCE_FLAG_ENABLE_SIGNAL_BIT, &array->base.flags))
-		return (num_pending <= 0);
-
-	for (i = 0; i < array->num_fences; ++i) {
-		if (dma_fence_is_signaled(array->fences[i]) && !--num_pending)
-			return (true);
+	if (test_bit(DMA_FENCE_FLAG_ENABLE_SIGNAL_BIT, &array->base.flags)) {
+		if (num_pending > 0)
+			return (false);
+	} else {
+		for (i = 0; i < array->num_fences; ++i) {
+			if (dma_fence_is_signaled(array->fences[i]) &&
+			    !--num_pending)
+				break;
+		}
+		if (i == array->num_fences)
+			return (false);
 	}
 
-	return (false);
+	dma_fence_array_clear_pending_error(array);
+	return (true);
 }
 
 static void
@@ -131,7 +166,8 @@ dma_fence_array_release(struct dma_fence *fence)
 	for (i = 0; i < array->num_fences; i++)
 		dma_fence_put(array->fences[i]);
 
-	free(array->fences, M_DMABUF);
+	/* Allocated by the caller with kmalloc_array(), as in Linux. */
+	kfree(array->fences);
 	dma_fence_free(fence);
 }
 
@@ -211,8 +247,13 @@ dma_fence_array_alloc(int num_fences)
 {
 	struct dma_fence_array *array;
 
-	array = malloc(struct_size(array, callbacks, num_fences),
-	    M_DMABUF, M_WAITOK | M_ZERO);
+	/*
+	 * kzalloc() as Linux: the array is freed by dma_fence_free(),
+	 * kfree_rcu(), i.e. M_KMALLOC; with M_DMABUF the malloc statistics of
+	 * both types drifted ("memory type dmabuf leaked memory on destroy
+	 * (0 allocations, N bytes leaked)" when dmabuf.ko was unloaded).
+	 */
+	array = kzalloc(struct_size(array, callbacks, num_fences), GFP_KERNEL);
 
 	return (array);
 }
@@ -223,6 +264,8 @@ dma_fence_array_init(struct dma_fence_array *array,
     u64 context, unsigned seqno,
     bool signal_on_any)
 {
+	WARN_ON(num_fences == 0 || fences == NULL);
+
 	array->num_fences = num_fences;
 	spin_lock_init(&array->lock);
 	dma_fence_init(&array->base, &dma_fence_array_ops,
@@ -230,6 +273,14 @@ dma_fence_array_init(struct dma_fence_array *array,
 	init_irq_work(&array->work, irq_dma_fence_array_work);
 	atomic_set(&array->num_pending, signal_on_any ? 1 : num_fences);
 	array->fences = fences;
+	array->base.error = PENDING_ERROR;
+
+	/*
+	 * An array must not contain fence containers (arrays, chains): the
+	 * caller flattens them (recursion, as in Linux).
+	 */
+	while (num_fences-- > 0)
+		WARN_ON(dma_fence_is_container(fences[num_fences]));
 }
 
 /*
