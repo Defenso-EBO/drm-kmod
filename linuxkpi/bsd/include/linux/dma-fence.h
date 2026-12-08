@@ -142,6 +142,6 @@ dma_fence_is_container(struct dma_fence *fence)
 #define	dma_fence_begin_signalling() true
 #define	dma_fence_end_signalling(cookie) do { (void)cookie; } while (0)
 
-#define	__dma_fence_might_wait	(void)
+static inline void __dma_fence_might_wait(void) { }	/* As Linux without CONFIG_LOCKDEP. */
 
 #endif

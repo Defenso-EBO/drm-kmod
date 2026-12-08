@@ -92,6 +92,7 @@ u64
 dma_fence_context_alloc(unsigned num)
 {
 
+	WARN_ON(num == 0);
 	return (atomic64_fetch_add(num, &dma_fence_context_counter));
 }
 
@@ -173,7 +174,8 @@ dma_fence_signal(struct dma_fence *fence)
 ktime_t
 dma_fence_timestamp(struct dma_fence *fence)
 {
-	if (!test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags))
+	/* As Linux: only meaningful once the fence is signaled. */
+	if (WARN_ON(!test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags)))
 		return (ktime_get());
 
 	while (!test_bit(DMA_FENCE_FLAG_TIMESTAMP_BIT, &fence->flags))
@@ -191,6 +193,9 @@ dma_fence_wait_timeout(struct dma_fence *fence, bool intr, signed long timeout)
 	signed long rv;
 
 	if (fence == NULL)
+		return (-EINVAL);
+	/* As Linux: a negative timeout is invalid. */
+	if (WARN_ON(timeout < 0))
 		return (-EINVAL);
 
 	dma_fence_enable_sw_signaling(fence);
@@ -211,6 +216,26 @@ dma_fence_release(struct kref *kref)
 	struct dma_fence *fence;
 
 	fence = container_of(kref, struct dma_fence, refcount);
+
+	/*
+	 * As Linux: a fence released with callbacks still registered and not
+	 * signaled is a reference counting bug elsewhere. Signal it with
+	 * -EDEADLK so that waiters wake up and the callback nodes are unlinked
+	 * before the fence memory is freed.
+	 */
+	if (WARN(!list_empty(&fence->cb_list) &&
+	    !test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags),
+	    "Fence %s:%s:%llx:%llx released with pending signals!\n",
+	    fence->ops->get_driver_name(fence),
+	    fence->ops->get_timeline_name(fence),
+	    (unsigned long long)fence->context,
+	    (unsigned long long)fence->seqno)) {
+		spin_lock(fence->lock);
+		fence->error = -EDEADLK;
+		dma_fence_signal_locked(fence);
+		spin_unlock(fence->lock);
+	}
+
 	if (fence->ops && fence->ops->release)
 		fence->ops->release(fence);
 	else
@@ -259,7 +284,7 @@ dma_fence_add_callback(struct dma_fence *fence, struct dma_fence_cb *cb,
 	int rv = 0;
 	bool was_enabled;
 
-	if (fence == NULL || func == NULL)
+	if (WARN_ON(fence == NULL || func == NULL))
 		return (-EINVAL);
 
 	if (test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags)) {
@@ -350,6 +375,12 @@ dma_fence_default_wait(struct dma_fence *fence, bool intr, signed long timeout)
 	if (test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags))
 		goto out;
 
+	/* As Linux: a pending signal wins over a poll (timeout 0). */
+	if (intr && signal_pending(current)) {
+		rv = -ERESTARTSYS;
+		goto out;
+	}
+
 	if (timeout == 0) {
 		rv = 0;
 		goto out;
@@ -408,6 +439,10 @@ dma_fence_wait_any_timeout(struct dma_fence **fences, uint32_t count,
 	struct default_wait_cb *cb;
 	long rv = timeout;
 	int i;
+
+	/* As Linux: no fence or a negative timeout is invalid. */
+	if (WARN_ON(fences == NULL || count == 0 || timeout < 0))
+		return (-EINVAL);
 
 	if (timeout == 0) {
 		for (i = 0; i < count; i++) {
@@ -480,6 +515,10 @@ dma_fence_init(struct dma_fence *fence, const struct dma_fence_ops *ops,
     spinlock_t *lock, u64 context, u64 seqno)
 {
 
+	/* Linux: BUG_ON(); a warning is enough to point at the caller. */
+	WARN_ON(lock == NULL);
+	WARN_ON(ops == NULL || ops->get_driver_name == NULL ||
+	    ops->get_timeline_name == NULL);
 	kref_init(&fence->refcount);
 	INIT_LIST_HEAD(&fence->cb_list);
 	fence->ops = ops;
@@ -643,7 +682,7 @@ int
 dma_fence_get_status_locked(struct dma_fence *fence)
 {
 
-	assert_spin_locked(fence->lock);
+	/* No lock assertion, as Linux (sync_debug.c reads it unlocked). */
 	if (dma_fence_is_signaled_locked(fence))
 		return (fence->error ?: 1);
 	else
@@ -658,6 +697,9 @@ dma_fence_set_error(struct dma_fence *fence,
     int error)
 {
 
+	/* As Linux: a negative errno, before the fence signals. */
+	WARN_ON(test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags));
+	WARN_ON(error >= 0 || error < -MAX_ERRNO);
 	fence->error = error;
 }
 
