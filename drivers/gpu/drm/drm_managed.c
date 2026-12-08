@@ -159,3 +159,64 @@ drmm_add_final_kfree(struct drm_device *dev, void *p)
 {
 	dev->managed.final_kfree = p;
 }
+
+/*
+ * Linux v6.14 API used by drm/xe.
+ *
+ * drmm_kmalloc(): as drmm_kzalloc(), with the caller's gfp flags; the node
+ * is allocated with M_WAITOK or M_NOWAIT only, and freed by kfree() in
+ * drm_managed_release() / drmm_kfree().
+ */
+void *
+drmm_kmalloc(struct drm_device *dev, size_t size, gfp_t flags)
+{
+	struct drmm_node *node;
+	void *p;
+
+	node = malloc(sizeof(*node), DRM_MEM_MANAGED,
+	    (gfpflags_allow_blocking(flags) ? M_WAITOK : M_NOWAIT) | M_ZERO);
+	if (node == NULL)
+		return NULL;
+	p = kmalloc(size, flags);
+	if (p == NULL) {
+		free(node, DRM_MEM_MANAGED);
+		return NULL;
+	}
+	INIT_LIST_HEAD(&node->list);
+	node->p = p;
+	node->size = size;
+	spin_lock(&dev->managed.lock);
+	list_add(&node->list, &dev->managed.resources);
+	spin_unlock(&dev->managed.lock);
+	return p;
+}
+
+/* Run the action registered with drmm_add_action*() now, and forget it. */
+void
+drmm_release_action(struct drm_device *dev, drmm_func_t f, void *cookie)
+{
+	struct drmm_node *n, *m = NULL;
+
+	spin_lock(&dev->managed.lock);
+	list_for_each_entry(n, &dev->managed.resources, list) {
+		if (n->func == f && n->p == cookie) {
+			list_del(&n->list);
+			m = n;
+			break;
+		}
+	}
+	spin_unlock(&dev->managed.lock);
+
+	if (WARN_ON(m == NULL))
+		return;
+	m->func(dev, m->p);
+	free(m, DRM_MEM_MANAGED);
+}
+
+void
+__drmm_mutex_release(struct drm_device *dev __unused, void *res)
+{
+	struct mutex *lock = res;
+
+	mutex_destroy(lock);
+}
