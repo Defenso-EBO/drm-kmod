@@ -37,6 +37,13 @@
 #include "drm_internal.h"
 #include "drm_crtc_internal.h"
 
+#ifdef __FreeBSD__
+#include <sys/bus.h>
+#include <sys/malloc.h>
+#include <linux/i2c.h>
+#include "lkpi_iic_if.h"
+#endif
+
 #define to_drm_connector(d) dev_get_drvdata(d)
 
 static struct device_type drm_sysfs_device_minor = {
@@ -245,6 +252,53 @@ static ssize_t connector_id_show(struct device *device,
 	return sysfs_emit(buf, "%d\n", connector->base.id);
 }
 
+#ifdef __FreeBSD__
+/*
+ * ddc: Linux links the connector to its DDC adapter (drm_sysfs_connector_add(),
+ * sysfs_create_link(..., "ddc") when connector->ddc is set); linuxkpi has no
+ * symbolic links. Show the iic(4) device of that adapter instead ("iic35"):
+ * linuxkpi gives each adapter a lkpi_iic child of its parent's device_t
+ * (lkpi_i2c_add_adapter()), with an iicbus and an iic below. The newest
+ * matching child is used: lkpi_i2c_del_adapter() may leave older ones.
+ */
+static ssize_t ddc_show(struct device *device,
+			struct device_attribute *attr,
+			char *buf)
+{
+	struct drm_connector *connector = to_drm_connector(device);
+	struct i2c_adapter *adapter = connector->ddc;
+	device_t *children, lkpi = NULL, iicbus, iic;
+	int i, n;
+	ssize_t ret = -ENODEV;
+
+	if (adapter == NULL || adapter->dev.parent == NULL ||
+	    adapter->dev.parent->bsddev == NULL)
+		return -ENODEV;
+	bus_topo_lock();
+	if (device_get_children(adapter->dev.parent->bsddev, &children,
+				&n) == 0) {
+		for (i = 0; i < n; i++) {
+			if (strcmp(device_get_name(children[i]),
+				   "lkpi_iic") != 0 ||
+			    LKPI_IIC_GET_ADAPTER(children[i]) != adapter)
+				continue;
+			if (lkpi == NULL ||
+			    device_get_unit(children[i]) > device_get_unit(lkpi))
+				lkpi = children[i];
+		}
+		free(children, M_TEMP);
+	}
+	if (lkpi != NULL &&
+	    (iicbus = device_find_child(lkpi, "iicbus",
+					DEVICE_UNIT_ANY)) != NULL &&
+	    (iic = device_find_child(iicbus, "iic", DEVICE_UNIT_ANY)) != NULL)
+		ret = sysfs_emit(buf, "%s\n", device_get_nameunit(iic));
+	bus_topo_unlock();
+	return ret;
+}
+static DEVICE_ATTR_RO(ddc);
+#endif
+
 static DEVICE_ATTR_RW(status);
 static DEVICE_ATTR_RO(enabled);
 static DEVICE_ATTR_RO(dpms);
@@ -257,6 +311,9 @@ static struct attribute *connector_dev_attrs[] = {
 	&dev_attr_dpms.attr,
 	&dev_attr_modes.attr,
 	&dev_attr_connector_id.attr,
+#ifdef __FreeBSD__
+	&dev_attr_ddc.attr,
+#endif
 	NULL
 };
 

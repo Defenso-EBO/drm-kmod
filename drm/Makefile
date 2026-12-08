@@ -162,6 +162,7 @@ SRCS+=	${LINUXKPI_GENSRCS} \
 	pci_if.h \
 	pci_iov_if.h \
 	iicbus_if.h \
+	lkpi_iic_if.h \
 	opt_teken.h \
 	opt_splash.h \
 	opt_syscons.h \
