@@ -128,6 +128,29 @@ void __drm_puts_coredump(struct drm_printer *p, const char *str)
 }
 EXPORT_SYMBOL(__drm_puts_coredump);
 
+#ifdef __FreeBSD__
+/*
+ * printf(9) has no %pV (struct va_format, a Linux printk extension): it
+ * printed the pointer followed by 'V' ("[drm] 0xfffffe00fbb8e700V", xe on
+ * 8086:64a0, 2026-11-16). drm_freebsd_vaf_snprintf() formats the message
+ * itself, on a copy of its va_list so that the caller may format it again
+ * (__drm_printfn_coredump() measures it first). Log lines go through a
+ * buffer of DRM_FREEBSD_VAF_LINE bytes on the stack and are truncated past
+ * it, as printk() truncates its lines; the coredump output is not truncated.
+ */
+int drm_freebsd_vaf_snprintf(char *buf, size_t size, const struct va_format *vaf)
+{
+	va_list va;
+	int len;
+
+	va_copy(va, *vaf->va);
+	len = vsnprintf(buf, size, vaf->fmt, va);
+	va_end(va);
+	return (len);
+}
+EXPORT_SYMBOL(drm_freebsd_vaf_snprintf);
+#endif
+
 void __drm_printfn_coredump(struct drm_printer *p, struct va_format *vaf)
 {
 	struct drm_print_iterator *iterator = p->arg;
@@ -138,7 +161,11 @@ void __drm_printfn_coredump(struct drm_printer *p, struct va_format *vaf)
 		return;
 
 	/* Figure out how big the string will be */
+#ifdef __FreeBSD__
+	len = drm_freebsd_vaf_snprintf(NULL, 0, vaf);
+#else
 	len = snprintf(NULL, 0, "%pV", vaf);
+#endif
 
 	/* This is the easiest path, we've already advanced beyond the offset */
 	if (iterator->offset + len <= iterator->start) {
@@ -151,8 +178,13 @@ void __drm_printfn_coredump(struct drm_printer *p, struct va_format *vaf)
 		ssize_t pos = iterator->offset - iterator->start;
 
 		if (iterator->data)
+#ifdef __FreeBSD__
+			drm_freebsd_vaf_snprintf(((char *) iterator->data) + pos,
+				 iterator->remain, vaf);
+#else
 			snprintf(((char *) iterator->data) + pos,
 				 iterator->remain, "%pV", vaf);
+#endif
 
 		iterator->offset += len;
 		iterator->remain -= len;
@@ -168,7 +200,11 @@ void __drm_printfn_coredump(struct drm_printer *p, struct va_format *vaf)
 	if (!buf)
 		return;
 
+#ifdef __FreeBSD__
+	drm_freebsd_vaf_snprintf(buf, len + 1, vaf);
+#else
 	snprintf(buf, len + 1, "%pV", vaf);
+#endif
 	__drm_puts_coredump(p, (const char *) buf);
 
 	kfree(buf);
@@ -200,10 +236,31 @@ static void __drm_dev_vprintk(const struct device *dev, const char *level,
 			      struct va_format *vaf)
 {
 	const char *prefix_pad = prefix ? " " : "";
+#ifdef __FreeBSD__
+	char msg[DRM_FREEBSD_VAF_LINE];
+#endif
 
 	if (!prefix)
 		prefix = "";
 
+#ifdef __FreeBSD__
+	drm_freebsd_vaf_snprintf(msg, sizeof(msg), vaf);
+	if (dev) {
+		if (origin)
+			dev_printk(level, dev, "[" DRM_NAME ":%ps]%s%s %s",
+				   origin, prefix_pad, prefix, msg);
+		else
+			dev_printk(level, dev, "[" DRM_NAME "]%s%s %s",
+				   prefix_pad, prefix, msg);
+	} else {
+		if (origin)
+			printk("%s" "[" DRM_NAME ":%ps]%s%s %s",
+			       level, origin, prefix_pad, prefix, msg);
+		else
+			printk("%s" "[" DRM_NAME "]%s%s %s",
+			       level, prefix_pad, prefix, msg);
+	}
+#else
 	if (dev) {
 		if (origin)
 			dev_printk(level, dev, "[" DRM_NAME ":%ps]%s%s %pV",
@@ -219,12 +276,16 @@ static void __drm_dev_vprintk(const struct device *dev, const char *level,
 			printk("%s" "[" DRM_NAME "]%s%s %pV",
 			       level, prefix_pad, prefix, vaf);
 	}
+#endif
 }
 
 void __drm_printfn_info(struct drm_printer *p, struct va_format *vaf)
 {
 #ifdef __FreeBSD__
-	dev_info((const struct device *)(p->arg), "[" DRM_NAME "] %pV", vaf);
+	char msg[DRM_FREEBSD_VAF_LINE];
+
+	drm_freebsd_vaf_snprintf(msg, sizeof(msg), vaf);
+	dev_info((const struct device *)(p->arg), "[" DRM_NAME "] %s", msg);
 #else
 	dev_info(p->arg, "[" DRM_NAME "] %pV", vaf);
 #endif	
@@ -247,11 +308,21 @@ EXPORT_SYMBOL(__drm_printfn_dbg);
 void __drm_printfn_err(struct drm_printer *p, struct va_format *vaf)
 {
 	struct drm_device *drm = p->arg;
+#ifdef __FreeBSD__
+	char msg[DRM_FREEBSD_VAF_LINE];
+
+	drm_freebsd_vaf_snprintf(msg, sizeof(msg), vaf);
+	if (p->prefix)
+		drm_err(drm, "%s %s", p->prefix, msg);
+	else
+		drm_err(drm, "%s", msg);
+#else
 
 	if (p->prefix)
 		drm_err(drm, "%s %pV", p->prefix, vaf);
 	else
 		drm_err(drm, "%pV", vaf);
+#endif
 }
 EXPORT_SYMBOL(__drm_printfn_err);
 
@@ -260,12 +331,23 @@ void __drm_printfn_line(struct drm_printer *p, struct va_format *vaf)
 	unsigned int counter = ++p->line.counter;
 	const char *prefix = p->prefix ?: "";
 	const char *pad = p->prefix ? " " : "";
+#ifdef __FreeBSD__
+	char msg[DRM_FREEBSD_VAF_LINE];
+
+	drm_freebsd_vaf_snprintf(msg, sizeof(msg), vaf);
+	if (p->line.series)
+		drm_printf(p->arg, "%s%s%u.%u: %s",
+			   prefix, pad, p->line.series, counter, msg);
+	else
+		drm_printf(p->arg, "%s%s%u: %s", prefix, pad, counter, msg);
+#else
 
 	if (p->line.series)
 		drm_printf(p->arg, "%s%s%u.%u: %pV",
 			   prefix, pad, p->line.series, counter, vaf);
 	else
 		drm_printf(p->arg, "%s%s%u: %pV", prefix, pad, counter, vaf);
+#endif
 }
 EXPORT_SYMBOL(__drm_printfn_line);
 
@@ -394,7 +476,13 @@ void __drm_dev_dbg(struct _ddebug *desc, const struct device *dev,
 {
 	va_list args;
 
-	if (!(__drm_debug & category))
+	/*
+	 * A mask of BIT(DRM_UT_x), as Linux drm.debug: "__drm_debug & category"
+	 * never printed DRM_UT_CORE (0) and matched each category with the bit
+	 * of another one (KUnit drm_freebsd_dbg, drm_freebsd_test_dbg_category).
+	 * hw.dri.debug values now mean what the Linux documentation says.
+	 */
+	if (!drm_debug_enabled_raw(category))
 		return;
 
 	if (dev) {

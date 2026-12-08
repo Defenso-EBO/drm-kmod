@@ -193,6 +193,11 @@ void __drm_printfn_info(struct drm_printer *p, struct va_format *vaf);
 void __drm_printfn_dbg(struct drm_printer *p, struct va_format *vaf);
 void __drm_printfn_err(struct drm_printer *p, struct va_format *vaf);
 void __drm_printfn_line(struct drm_printer *p, struct va_format *vaf);
+#ifdef __FreeBSD__
+/* Replaces %pV, absent from printf(9) (drm_print.c). */
+#define DRM_FREEBSD_VAF_LINE	512
+int drm_freebsd_vaf_snprintf(char *buf, size_t size, const struct va_format *vaf);
+#endif
 
 __printf(2, 3)
 void drm_printf(struct drm_printer *p, const char *f, ...);
@@ -626,8 +631,53 @@ void __drm_dev_dbg(struct _ddebug *desc, const struct device *dev,
  */
 
 /* Helper for struct drm_device based logging. */
+#ifdef __FreeBSD__
+/*
+ * Linux printk() starts a new line for each message (unless KERN_CONT), so
+ * callers often omit the trailing newline ("Timedout job: ..." in
+ * xe_guc_submit.c); device_printf() and printf() add none, and successive
+ * messages ran together in the log. Linux also accepts a NULL drm_device
+ * (dev_printk() of a NULL device), which the linuxkpi dev_*() macros
+ * dereference. The level only selects the message prefix in Linux: the
+ * linuxkpi dev_info/notice/warn/err() all print the same way.
+ */
+#define __drm_freebsd_nl(fmt)						\
+	(strlen(fmt) > 0 && (fmt)[strlen(fmt) - 1] == '\n' ? "" : "\n")
+#define __drm_freebsd_printk(drm, fmt, ...) do {			\
+	/* Any object with a struct device *dev, as in Linux. */	\
+	struct device *__drm_dev = (drm) ? (drm)->dev : NULL;		\
+									\
+	if (__drm_dev != NULL && __drm_dev->bsddev != NULL)		\
+		device_printf(__drm_dev->bsddev, "[drm] " fmt "%s",	\
+		    ##__VA_ARGS__, __drm_freebsd_nl(fmt));		\
+	else								\
+		printf("[drm] " fmt "%s", ##__VA_ARGS__,		\
+		    __drm_freebsd_nl(fmt));				\
+} while (0)
+#define __drm_printk_freebsd(drm, fmt, ...)				\
+	__drm_freebsd_printk(drm, fmt, ##__VA_ARGS__)
+#define __drm_printk_freebsd_once(drm, fmt, ...) do {			\
+	static bool __drm_printed_once;					\
+									\
+	if (!__drm_printed_once) {					\
+		__drm_printed_once = true;				\
+		__drm_freebsd_printk(drm, fmt, ##__VA_ARGS__);		\
+	}								\
+} while (0)
+/* As the Linux default ratelimit: at most 10 messages per 5 seconds. */
+#define __drm_printk_freebsd_ratelimited(drm, fmt, ...) do {		\
+	static struct timeval __drm_rl_last;				\
+	static int __drm_rl_count;					\
+									\
+	if (ppsratecheck(&__drm_rl_last, &__drm_rl_count, 2))		\
+		__drm_freebsd_printk(drm, fmt, ##__VA_ARGS__);		\
+} while (0)
+#define __drm_printk(drm, level, type, fmt, ...)			\
+	__drm_printk_freebsd##type(drm, fmt, ##__VA_ARGS__)
+#else
 #define __drm_printk(drm, level, type, fmt, ...)			\
 	dev_##level##type((drm) ? (drm)->dev : NULL, "[drm] " fmt, ##__VA_ARGS__)
+#endif
 
 
 #define drm_info(drm, fmt, ...)					\
@@ -684,26 +734,41 @@ void __drm_dev_dbg(struct _ddebug *desc, const struct device *dev,
 	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_DRMRES, fmt, ##__VA_ARGS__)
 #else
 
+/*
+ * FreeBSD: as on Linux, drm may be NULL (drm_analog_tv_mode(NULL, ...) of
+ * the DRM KUnit tests, drm_mode_analog_ntsc_480i(NULL)): no dereference
+ * then, __drm_dev_dbg() prints "[drm]" for a NULL device.
+ */
 #define drm_dbg_core(drm, fmt, ...)					\
-	drm_dev_dbg((drm)->dev, DRM_UT_CORE, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_CORE, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #define drm_dbg_driver(drm, fmt, ...)						\
-	drm_dev_dbg((drm)->dev, DRM_UT_DRIVER, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_DRIVER, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #define drm_dbg_kms(drm, fmt, ...)					\
-	drm_dev_dbg((drm)->dev, DRM_UT_KMS, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_KMS, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #define drm_dbg_prime(drm, fmt, ...)					\
-	drm_dev_dbg((drm)->dev, DRM_UT_PRIME, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_PRIME, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #define drm_dbg_atomic(drm, fmt, ...)					\
-	drm_dev_dbg((drm)->dev, DRM_UT_ATOMIC, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_ATOMIC, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #define drm_dbg_vbl(drm, fmt, ...)					\
-	drm_dev_dbg((drm)->dev, DRM_UT_VBL, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_VBL, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #define drm_dbg_state(drm, fmt, ...)					\
-	drm_dev_dbg((drm)->dev, DRM_UT_STATE, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_STATE, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #define drm_dbg_lease(drm, fmt, ...)					\
-	drm_dev_dbg((drm)->dev, DRM_UT_LEASE, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_LEASE, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #define drm_dbg_dp(drm, fmt, ...)					\
-	drm_dev_dbg((drm)->dev, DRM_UT_DP, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_DP, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #define drm_dbg_drmres(drm, fmt, ...)					\
-	drm_dev_dbg((drm)->dev, DRM_UT_DRMRES, __func__, fmt, ##__VA_ARGS__)
+	drm_dev_dbg((drm) ? (drm)->dev : NULL, DRM_UT_DRMRES, __func__, fmt,	\
+	    ##__VA_ARGS__)
 #endif
 
 #define drm_dbg(drm, fmt, ...)	drm_dbg_driver(drm, fmt, ##__VA_ARGS__)
