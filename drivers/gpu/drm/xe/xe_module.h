@@ -8,6 +8,8 @@
 
 #include <linux/types.h>
 
+struct work_struct;
+
 /* Module modprobe variables */
 struct xe_modparam {
 	bool force_execlist;
@@ -25,6 +27,10 @@ struct xe_modparam {
 };
 
 extern struct xe_modparam xe_modparam;
+
+/* Backport of Linux 9b7e60184f4b (v7.2-rc4): see xe_module.c */
+bool xe_destroy_wq_queue(struct work_struct *work);
+void xe_destroy_wq_flush(void);
 
 #endif
 

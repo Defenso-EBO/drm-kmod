@@ -561,6 +561,16 @@ void xe_gsc_wait_for_worker_completion(struct xe_gsc *gsc)
  */
 void xe_gsc_remove(struct xe_gsc *gsc)
 {
+	/*
+	 * The GSC firmware load runs asynchronously (gsc_work) and submits a
+	 * job on the GSC engine. If the driver is removed before it is done,
+	 * xe_gt_remove() then finds that job's hardware fence still pending
+	 * in xe_hw_fence_irq_finish() ("WARNING !list_empty(&irq->pending)",
+	 * seen when unloading right after loading). The worker was only
+	 * flushed later, by the devm action free_resources(). Linux v6.12
+	 * has the same ordering.
+	 */
+	xe_gsc_wait_for_worker_completion(gsc);
 	xe_gsc_proxy_remove(gsc);
 }
 

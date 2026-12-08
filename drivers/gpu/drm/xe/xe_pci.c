@@ -764,6 +764,12 @@ static void xe_pci_remove(struct pci_dev *pdev)
 		xe_pci_sriov_configure(pdev, 0);
 
 	xe_device_remove(xe);
+
+	/*
+	 * Backport of Linux 9b7e60184f4b: preserve the remove-time flush of
+	 * queue teardown work, now on a workqueue of module lifetime.
+	 */
+	xe_destroy_wq_flush();
 	xe_pm_runtime_fini(xe);
 	pci_set_drvdata(pdev, NULL);
 }

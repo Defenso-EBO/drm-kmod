@@ -242,6 +242,25 @@ static bool xe_oa_buffer_check_unlocked(struct xe_oa_stream *stream)
 
 	hw_tail = xe_oa_hw_tail_read(stream);
 	hw_tail -= gtt_offset;
+#ifdef __FreeBSD__
+	/*
+	 * The OA tail register only points into this stream's buffer once
+	 * xe_oa_init_oa_buffer() has programmed it, at the first enable. A
+	 * stream opened disabled (DRM_XE_OA_PROPERTY_OA_DISABLED) and read
+	 * before that, which 4ff57c5e8dbb ("drm/xe/oa: Allow reading after
+	 * disabling OA stream", backported to 6.12.y) allows, still sees the
+	 * tail of a previous stream: the walk below then read 4 GB past the
+	 * buffer (KASAN page fault, IGT xe_oa@enable-disable, 2026-12-02).
+	 * A tail outside the buffer carries no new data. Same code in Linux
+	 * 6.12.118 and 7.3.5.
+	 */
+	if (hw_tail >= stream->oa_buffer.circ_size) {
+		drm_dbg(&stream->oa->xe->drm,
+			"OA tail 0x%x outside the OA buffer at 0x%x, ignored\n",
+			hw_tail + gtt_offset, gtt_offset);
+		hw_tail = stream->oa_buffer.tail;
+	}
+#endif
 
 	/*
 	 * The tail pointer increases in 64 byte (cacheline size), not in report_size

@@ -12,6 +12,7 @@
 #include <linux/dma-fence-array.h>
 #include <linux/math64.h>
 
+#include <drm/drm_drv.h>
 #include <drm/drm_managed.h>
 
 #include "abi/guc_actions_abi.h"
@@ -38,10 +39,12 @@
 #include "xe_macros.h"
 #include "xe_map.h"
 #include "xe_mocs.h"
+#include "xe_module.h"
 #include "xe_pm.h"
 #include "xe_ring_ops_types.h"
 #include "xe_sched_job.h"
 #include "xe_trace.h"
+#include "xe_uc_fw.h"
 #include "xe_vm.h"
 
 static struct xe_guc *
@@ -225,11 +228,69 @@ static bool exec_queue_killed_or_banned_or_wedged(struct xe_exec_queue *q)
 		 EXEC_QUEUE_STATE_BANNED));
 }
 
+/*
+ * Backport of Linux 9b7e60184f4b (da1124abac68, v7.2-rc4, "drm/xe/guc: Hold
+ * device ref until queue teardown completes"), adapted to v6.12: each GuC
+ * exec queue holds a reference to the drm_device until its teardown
+ * (__guc_exec_queue_fini_async()) completes, so this drm-managed action no
+ * longer runs while queues are alive, and must not drain the queue teardown
+ * workqueue: when the final drm_device reference was dropped from that
+ * work, the drain waited for the work itself (deadlock, seen with IGT
+ * xe_wedged@wedged-mode-toggle after a driver rebind, 2026-11-27).
+ */
 static void guc_submit_fini(struct drm_device *drm, void *arg)
 {
 	struct xe_guc *guc = arg;
+	struct xe_gt *gt = guc_to_gt(guc);
+
+	xe_gt_assert(gt, xa_empty(&guc->submission_state.exec_queue_lookup));
 
 	xa_destroy(&guc->submission_state.exec_queue_lookup);
+}
+
+static void guc_exec_queue_kill(struct xe_exec_queue *q);
+
+/*
+ * Backport of Linux fb3738693cbd (a6ab444a111a, v7.0-rc5, "drm/xe: Forcefully
+ * tear down exec queues in GuC submit fini"), adapted to v6.12 (no
+ * xe_guc_submit_pause_abort(): its loop is guc_submit_kill_remaining()).
+ * At device removal, stop the CTs and the submission, then kill the exec
+ * queues left, so that their pending jobs complete, their fences signal and
+ * the queues get destroyed. Without it, an exec queue whose job was still
+ * pending when the device was unbound was never destroyed and kept its
+ * references to the drm_device (IGT xe_wedged after a driver rebind,
+ * 2026-11-27: GuC id still in use on the unplugged device).
+ */
+static void guc_submit_kill_remaining(struct xe_guc *guc)
+{
+	struct xe_exec_queue *q;
+	unsigned long index;
+
+	mutex_lock(&guc->submission_state.lock);
+	xa_for_each(&guc->submission_state.exec_queue_lookup, index, q) {
+		struct xe_gpu_scheduler *sched = &q->guc->sched;
+
+		/* Prevent redundant attempts to stop parallel queues */
+		if (q->guc->id != index)
+			continue;
+
+		xe_sched_submission_start(sched);
+		guc_exec_queue_kill(q);
+	}
+	mutex_unlock(&guc->submission_state.lock);
+}
+
+static void guc_submit_fini_hw(void *arg)
+{
+	struct xe_guc *guc = arg;
+
+	/* Forcefully kill any remaining exec queues */
+	xe_guc_ct_stop(&guc->ct);
+	xe_guc_submit_reset_prepare(guc);
+	xe_guc_softreset(guc);
+	xe_guc_submit_stop(guc);
+	xe_uc_fw_sanitize(&guc->fw);
+	guc_submit_kill_remaining(guc);
 }
 
 static void guc_submit_wedged_fini(void *arg)
@@ -295,11 +356,13 @@ int xe_guc_submit_init(struct xe_guc *guc, unsigned int num_ids)
 
 	xa_init(&guc->submission_state.exec_queue_lookup);
 
-	init_waitqueue_head(&guc->submission_state.fini_wq);
-
 	primelockdep(guc);
 
-	return drmm_add_action_or_reset(&xe->drm, guc_submit_fini, guc);
+	err = drmm_add_action_or_reset(&xe->drm, guc_submit_fini, guc);
+	if (err)
+		return err;
+
+	return devm_add_action_or_reset(xe->drm.dev, guc_submit_fini_hw, guc);
 }
 
 static void __release_guc_id(struct xe_guc *guc, struct xe_exec_queue *q, u32 xa_count)
@@ -313,9 +376,6 @@ static void __release_guc_id(struct xe_guc *guc, struct xe_exec_queue *q, u32 xa
 
 	xe_guc_id_mgr_release_locked(&guc->submission_state.idm,
 				     q->guc->id, q->width);
-
-	if (xa_empty(&guc->submission_state.exec_queue_lookup))
-		wake_up(&guc->submission_state.fini_wq);
 }
 
 static int alloc_guc_id(struct xe_guc *guc, struct xe_exec_queue *q)
@@ -1140,8 +1200,28 @@ trigger_reset:
 			xe_devcoredump(q, job,
 				       "Schedule disable failed to respond, guc_id=%d, ret=%d, guc_read=%d",
 				       q->guc->id, ret, xe_guc_read_stopped(guc));
+#ifdef __FreeBSD__
+			/*
+			 * EXTRA_REF is a single bit and guc_exec_queue_stop()
+			 * drops one reference for it: take the reference only
+			 * once. Otherwise a second TDR pass before the GT reset
+			 * (tdr_queue_imm below) takes a second one that is never
+			 * dropped, and the queue (with its VM, file and
+			 * drm_device) leaks: seen after gt-reset-stress, then
+			 * rebind (2026-11-30, SDT probes, XE_DIAG_REF=1). Linux
+			 * 6.12 to 6.19 has the same code; upstream removed the
+			 * extra reference with 58624c195b9a ("drm/xe: Do not
+			 * deregister queues in TDR", v7.0), which depends on
+			 * later rework.
+			 */
+			if (!exec_queue_extra_ref(q)) {
+				set_exec_queue_extra_ref(q);
+				xe_exec_queue_get(q);	/* GT reset owns this */
+			}
+#else
 			set_exec_queue_extra_ref(q);
 			xe_exec_queue_get(q);	/* GT reset owns this */
+#endif
 			set_exec_queue_banned(q);
 			xe_gt_reset_async(q->gt);
 			xe_sched_tdr_queue_imm(sched);
@@ -1242,6 +1322,7 @@ static void __guc_exec_queue_fini_async(struct work_struct *w)
 		container_of(w, struct xe_guc_exec_queue, fini_async);
 	struct xe_exec_queue *q = ge->q;
 	struct xe_guc *guc = exec_queue_to_guc(q);
+	struct drm_device *drm = &guc_to_xe(guc)->drm;
 
 	xe_pm_runtime_get(guc_to_xe(guc));
 	trace_xe_exec_queue_destroy(q);
@@ -1257,20 +1338,20 @@ static void __guc_exec_queue_fini_async(struct work_struct *w)
 	kfree(ge);
 	xe_exec_queue_fini(q);
 	xe_pm_runtime_put(guc_to_xe(guc));
+
+	/* The queue's reference, taken in guc_exec_queue_init(): see guc_submit_fini() */
+	drm_dev_put(drm);
 }
 
 static void guc_exec_queue_fini_async(struct xe_exec_queue *q)
 {
-	struct xe_guc *guc = exec_queue_to_guc(q);
-	struct xe_device *xe = guc_to_xe(guc);
-
 	INIT_WORK(&q->guc->fini_async, __guc_exec_queue_fini_async);
 
 	/* We must block on kernel engines so slabs are empty on driver unload */
 	if (q->flags & EXEC_QUEUE_FLAG_PERMANENT || exec_queue_wedged(q))
 		__guc_exec_queue_fini_async(&q->guc->fini_async);
 	else
-		queue_work(xe->destroy_wq, &q->guc->fini_async);
+		xe_destroy_wq_queue(&q->guc->fini_async);
 }
 
 static void __guc_exec_queue_fini(struct xe_guc *guc, struct xe_exec_queue *q)
@@ -1425,6 +1506,7 @@ static int guc_exec_queue_init(struct xe_exec_queue *q)
 {
 	struct xe_gpu_scheduler *sched;
 	struct xe_guc *guc = exec_queue_to_guc(q);
+	struct xe_device *xe = guc_to_xe(guc);
 	struct xe_guc_exec_queue *ge;
 	long timeout;
 	int err, i;
@@ -1434,6 +1516,9 @@ static int guc_exec_queue_init(struct xe_exec_queue *q)
 	ge = kzalloc(sizeof(*ge), GFP_KERNEL);
 	if (!ge)
 		return -ENOMEM;
+
+	/* Dropped at the end of __guc_exec_queue_fini_async() */
+	drm_dev_get(&xe->drm);
 
 	q->guc = ge;
 	ge->q = q;
@@ -1485,6 +1570,7 @@ err_sched:
 	xe_sched_fini(&ge->sched);
 err_free:
 	kfree(ge);
+	drm_dev_put(&xe->drm);
 
 	return err;
 }
@@ -1677,6 +1763,11 @@ static const struct xe_exec_queue_ops guc_exec_queue_ops = {
 static void guc_exec_queue_stop(struct xe_guc *guc, struct xe_exec_queue *q)
 {
 	struct xe_gpu_scheduler *sched = &q->guc->sched;
+	/*
+	 * Backport of Linux fb3738693cbd: the put or the destruction of the
+	 * queue may free it; do it once nothing below uses q any more.
+	 */
+	bool do_put = false, do_fini = false;
 
 	/* Stop scheduling + flush any DRM scheduler operations */
 	xe_sched_submission_stop(sched);
@@ -1684,9 +1775,9 @@ static void guc_exec_queue_stop(struct xe_guc *guc, struct xe_exec_queue *q)
 	/* Clean up lost G2H + reset engine state */
 	if (exec_queue_registered(q)) {
 		if (exec_queue_extra_ref(q) || xe_exec_queue_is_lr(q))
-			xe_exec_queue_put(q);
+			do_put = true;
 		else if (exec_queue_destroyed(q))
-			__guc_exec_queue_fini(guc, q);
+			do_fini = true;
 	}
 	if (q->guc->suspend_pending) {
 		set_exec_queue_suspended(q);
@@ -1725,6 +1816,11 @@ static void guc_exec_queue_stop(struct xe_guc *guc, struct xe_exec_queue *q)
 			xe_guc_exec_queue_trigger_cleanup(q);
 		}
 	}
+
+	if (do_put)
+		xe_exec_queue_put(q);
+	else if (do_fini)
+		__guc_exec_queue_fini(guc, q);
 }
 
 int xe_guc_submit_reset_prepare(struct xe_guc *guc)

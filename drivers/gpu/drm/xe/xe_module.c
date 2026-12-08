@@ -7,6 +7,7 @@
 
 #include <linux/init.h>
 #include <linux/module.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_module.h>
 
@@ -78,6 +79,52 @@ static int xe_check_nomodeset(void)
 	return 0;
 }
 
+/*
+ * Backport of Linux 9b7e60184f4b (da1124abac68, v7.2-rc4): GuC exec queue
+ * teardown runs on a workqueue of module lifetime, as it can outlive a
+ * single xe_device (each queue holds a drm_device reference until its
+ * teardown completes, see guc_submit_fini()); xe_pci_remove() flushes it.
+ */
+static struct workqueue_struct *xe_destroy_wq;
+
+static int __init xe_destroy_wq_module_init(void)
+{
+	xe_destroy_wq = alloc_workqueue("xe-guc-destroy-wq", WQ_UNBOUND, 0);
+	if (!xe_destroy_wq)
+		return -ENOMEM;
+	return 0;
+}
+
+static void xe_destroy_wq_module_exit(void)
+{
+	if (xe_destroy_wq)
+		destroy_workqueue(xe_destroy_wq);
+	xe_destroy_wq = NULL;
+}
+
+/**
+ * xe_destroy_wq_queue() - Queue work on the destroy workqueue
+ * @work: work item to queue
+ *
+ * Return: %true if @work was queued, %false if it was already pending.
+ */
+bool xe_destroy_wq_queue(struct work_struct *work)
+{
+	return queue_work(xe_destroy_wq, work);
+}
+
+/**
+ * xe_destroy_wq_flush() - Flush the destroy workqueue
+ *
+ * Called from PCI remove, to keep the remove-time wait for pending queue
+ * teardown.
+ */
+void xe_destroy_wq_flush(void)
+{
+	if (xe_destroy_wq)
+		flush_workqueue(xe_destroy_wq);
+}
+
 struct init_funcs {
 	int (*init)(void);
 	void (*exit)(void);
@@ -98,6 +145,10 @@ static const struct init_funcs init_funcs[] = {
 	{
 		.init = xe_sched_job_module_init,
 		.exit = xe_sched_job_module_exit,
+	},
+	{
+		.init = xe_destroy_wq_module_init,
+		.exit = xe_destroy_wq_module_exit,
 	},
 	{
 		.init = xe_register_pci_driver,
