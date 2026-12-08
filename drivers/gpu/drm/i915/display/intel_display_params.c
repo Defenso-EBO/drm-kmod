@@ -12,7 +12,11 @@
 #include "intel_display_params.h"
 
 #ifdef __FreeBSD__
+#ifdef XE
+SYSCTL_DECL(_hw_xe);
+#else
 SYSCTL_DECL(_hw_i915kms);
+#endif
 #endif
 
 #define intel_display_param_named(name, T, perm, desc) \

@@ -5172,12 +5172,27 @@ pipe_config_mismatch(struct drm_printer *p, bool fastset,
 	vaf.fmt = format;
 	vaf.va = &args;
 
+#ifdef __linux__
 	if (fastset)
 		drm_printf(p, "[CRTC:%d:%s] fastset requirement not met in %s %pV\n",
 			   crtc->base.base.id, crtc->base.name, name, &vaf);
 	else
 		drm_printf(p, "[CRTC:%d:%s] mismatch in %s %pV\n",
 			   crtc->base.base.id, crtc->base.name, name, &vaf);
+#elif defined(__FreeBSD__)
+	{
+		/* %pV is not in printf(9): format the details first. */
+		char msg[DRM_FREEBSD_VAF_LINE];
+
+		drm_freebsd_vaf_snprintf(msg, sizeof(msg), &vaf);
+		if (fastset)
+			drm_printf(p, "[CRTC:%d:%s] fastset requirement not met in %s %s\n",
+				   crtc->base.base.id, crtc->base.name, name, msg);
+		else
+			drm_printf(p, "[CRTC:%d:%s] mismatch in %s %s\n",
+				   crtc->base.base.id, crtc->base.name, name, msg);
+	}
+#endif
 
 	va_end(args);
 }
