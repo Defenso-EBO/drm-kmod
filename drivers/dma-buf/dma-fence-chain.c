@@ -190,6 +190,12 @@ dma_fence_chain_init(struct dma_fence_chain *chain,
 
 	dma_fence_init(&chain->base, &dma_fence_chain_ops,
 	    &chain->lock, context, seqno);
+
+	/*
+	 * As Linux: chains are linked through prev only, never through the
+	 * contained fence (the caller flattens it into an array instead).
+	 */
+	WARN_ON(dma_fence_is_chain(fence));
 }
 
 int
