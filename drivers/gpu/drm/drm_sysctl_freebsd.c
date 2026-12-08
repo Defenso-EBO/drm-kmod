@@ -170,19 +170,26 @@ drm_add_busid_modesetting(struct drm_device *dev, struct sysctl_ctx_list *ctx,
 {
 	struct sysctl_oid *oid;
 	int domain, bus, slot, func;
-	struct pci_dev *pdev = to_pci_dev(dev->dev);
+	struct pci_dev *pdev;
 
-	domain = pci_domain_nr(pdev->bus);
-	bus    = pdev->bus->number;
-	slot   = PCI_SLOT(pdev->devfn);
-	func   = PCI_FUNC(pdev->devfn);
+	/*
+	 * busid only for a PCI device: to_pci_dev() of another device (KUnit
+	 * mock device, drm_managed_test) read garbage and faulted.
+	 */
+	if (drm_freebsd_dev_is_pci(dev->dev)) {
+		pdev = to_pci_dev(dev->dev);
+		domain = pci_domain_nr(pdev->bus);
+		bus    = pdev->bus->number;
+		slot   = PCI_SLOT(pdev->devfn);
+		func   = PCI_FUNC(pdev->devfn);
 
-	snprintf(dev->busid_str, sizeof(dev->busid_str),
-	    "pci:%04x:%02x:%02x.%d", domain, bus, slot, func);
-	oid = SYSCTL_ADD_STRING(ctx, SYSCTL_CHILDREN(top), OID_AUTO, "busid",
-	    CTLFLAG_RD, dev->busid_str, 0, NULL);
-	if (oid == NULL)
-		return (-ENOMEM);
+		snprintf(dev->busid_str, sizeof(dev->busid_str),
+		    "pci:%04x:%02x:%02x.%d", domain, bus, slot, func);
+		oid = SYSCTL_ADD_STRING(ctx, SYSCTL_CHILDREN(top), OID_AUTO,
+		    "busid", CTLFLAG_RD, dev->busid_str, 0, NULL);
+		if (oid == NULL)
+			return (-ENOMEM);
+	}
 	dev->modesetting = (dev->driver->driver_features & DRIVER_MODESET) != 0;
 	oid = SYSCTL_ADD_INT(ctx, SYSCTL_CHILDREN(top), OID_AUTO,
 	    "modesetting", CTLFLAG_RD, &dev->modesetting, 0, NULL);
@@ -299,6 +306,12 @@ static int drm_vblank_info DRM_SYSCTL_HANDLER_ARGS
 done:
 	mutex_unlock(&dev->struct_mutex);
 
-	SYSCTL_OUT(req, "", -1);
+	/*
+	 * Terminating NUL, as in drm_name_info and drm_clients_info. The length
+	 * used to be -1: sysctl_old_user() clamps it to the room left in the
+	 * caller's buffer and copied that many bytes from this 1-byte literal
+	 * (rodata leak; KASAN panic "158-byte read ... RedZonePartial(1)").
+	 */
+	SYSCTL_OUT(req, "", 1);
 	return retcode;
 }

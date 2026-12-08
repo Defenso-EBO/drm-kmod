@@ -72,8 +72,18 @@ register_fictitious_range(struct drm_device *ddev, vm_paddr_t base, size_t size)
 {
 	int ret;
 
-	MPASS(base != 0);
-	MPASS(size != 0);
+	/*
+	 * A fictitious range is device memory. Over RAM, on amd64
+	 * (VM_PHYSSEG_DENSE), vm_phys_fictitious_reg_range() would
+	 * reinitialise the vm_page structures of real pages. xe on Lunar Lake
+	 * puts its fbdev in system memory and passes fix.smem_start = 0
+	 * (xe/display/intel_fbdev_fb.c, Wa_22019338487_display) through the
+	 * FreeBSD part of intel_fbdev.c. Nothing to register then.
+	 */
+	if (base == 0 || size == 0 ||
+	    vm_phys_paddr_to_vm_page(base) != NULL ||
+	    vm_phys_paddr_to_vm_page(base + size - 1) != NULL)
+		return (-EINVAL);
 
 	vt_freeze_main_vd(base, size);
 
@@ -102,6 +112,37 @@ unregister_fictitious_range(struct drm_device *ddev, vm_paddr_t base, size_t siz
 
 /* Framebuffer related code */
 
+/*
+ * True if dev is the device of a linuxkpi PCI driver: its newbus device is a
+ * child of a pci bus, or, for a DRM driver, a drmn child of vgapci.
+ * Not linuxkpi's dev_is_pci(), which compares the device's own devclass with
+ * "pci". A KUnit mock device (child of root_bus) is not PCI: to_pci_dev() on
+ * it would read past a struct device that is not in a struct pci_dev.
+ */
+bool
+drm_freebsd_dev_is_pci(struct device *dev)
+{
+	device_t parent;
+
+	if (dev == NULL || dev->bsddev == NULL)
+		return (false);
+	parent = device_get_parent(dev->bsddev);
+	if (parent == NULL)
+		return (false);
+	/* Any PCI driver of linuxkpi: attached to the PCI device itself. */
+	if (device_get_devclass(parent) == devclass_find("pci"))
+		return (true);
+	/*
+	 * A DRM driver (pdrv->isdrm): attached to drmn, a child of vgapci,
+	 * itself a PCI device (linux_pci_attach_device()). Its struct device
+	 * is still the one of a struct pci_dev.
+	 */
+	return (device_get_devclass(parent) == devclass_find("vgapci") &&
+	    device_get_parent(parent) != NULL &&
+	    device_get_devclass(device_get_parent(parent)) ==
+	    devclass_find("pci"));
+}
+
 int
 drm_dev_alias(struct device *ldev, struct drm_minor *minor, const char *minor_str)
 {
@@ -120,10 +161,13 @@ drm_dev_alias(struct device *ldev, struct drm_minor *minor, const char *minor_st
 	    CTLFLAG_RD, NULL, "DRM properties");
 	minor->bsd_sysctl = node;
 	oid_list = SYSCTL_CHILDREN(node);
-	tmp = pci_get_vendor(dev) + ((u32)pci_get_device(dev) << 16);
-	SYSCTL_ADD_PROC(NULL, oid_list, OID_AUTO, "PCI_ID",
-	    CTLTYPE_STRING | CTLFLAG_RD, NULL, tmp,
-	    sysctl_pci_id, "A", "PCI vendor and device ID");
+	/* Only a PCI parent has PCI ivars (not a KUnit mock device). */
+	if (drm_freebsd_dev_is_pci(ldev->parent)) {
+		tmp = pci_get_vendor(dev) + ((u32)pci_get_device(dev) << 16);
+		SYSCTL_ADD_PROC(NULL, oid_list, OID_AUTO, "PCI_ID",
+		    CTLTYPE_STRING | CTLFLAG_RD, NULL, tmp,
+		    sysctl_pci_id, "A", "PCI vendor and device ID");
+	}
 	SYSCTL_ADD_INT(NULL, oid_list, OID_AUTO, "type",
 	    CTLFLAG_RD, &minor->type, 0,
 	    "DRM minor type (0=primary, 2=render)");
